@@ -1,0 +1,14 @@
+# What I'd change for production
+
+1. **Real delivery with consent.** Replace the mock Code nodes with an email/WhatsApp provider node (credentials stored in n8n credentials), add per-user notification preferences and an unsubscribe link, and store consent in Convex.
+2. **Don't send email addresses to n8n at all.** Send only a recipient id and have n8n fetch the address from a signed, single-purpose Convex endpoint at send time. Or let a provider hold the contact and pass an opaque token. Then n8n's database never holds PII, even for failed runs.
+3. **Durable outbox instead of fire-and-forget scheduling.** Write an `outbox` row in the same mutation as the status change, and have a worker drain it with retries (or use the Convex Workpool/Workflow components). Then delivery state is queryable, retries survive deploys, and dead letters can be replayed from the admin screen.
+4. **Secret rotation.** Accept two secrets per direction during rotation (current + previous), add a key id header, and keep the secrets in a manager (Doppler, AWS Secrets Manager, 1Password), not `.env` files.
+5. **n8n hardening.** External task-runner mode (n8n is deprecating internal runners), Postgres instead of SQLite, queue mode with a worker, TLS behind a reverse proxy, SSO/MFA for the editor, and an IP allowlist or mTLS on the webhook path. Pin and patch the image deliberately: the npm 2.x line is security-fix only.
+6. **Audit log.** An append-only `auditLog` table for admin actions (listing removed, role or Trusted Lender changed) with actor, target and timestamp, visible to admins. Ship Convex and n8n logs to a central store with alerts on `workflow_error` and `notification_failed`.
+7. **Roles from Clerk.** Move admin to Clerk organisation roles or `publicMetadata`, read from the JWT, so role changes are managed and audited in one place. Keep the Convex checks as the enforcement point.
+8. **Abuse and rate limits.** Rate-limit requests per user (Convex rate-limiter component), cap open requests per borrower, and add report/flag on listings.
+9. **Time zones.** Dates are UTC calendar days today. Store each user's time zone, compute "overdue" and the 09:00 send in local time, and show dates in local format.
+10. **Scale.** Paginate the board and admin lists (`usePaginatedQuery`), denormalise owner name and "on loan until" onto tools to avoid per-row lookups, and add a search index on tool names.
+11. **Retention.** Delete or anonymise loans and automation events after a set period, delete a user's data when their Clerk account is deleted (Clerk webhook → Convex, Svix-verified), and write down the retention policy.
+12. **CI/CD.** GitHub Actions running `npm run check` on every PR, preview deployments (Vercel + Convex preview), and a contract test that imports the exported workflows into a throwaway n8n and runs the seed scenario end to end, as I did by hand here.

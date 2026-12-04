@@ -1,0 +1,56 @@
+# Self-hosted n8n for LendLoop.
+#   cp n8n/.env.example n8n/.env   # fill in the secrets
+#   docker compose up -d
+# The one-off `n8n-import` service loads the three workflows from n8n/workflows
+# and publishes them before n8n starts. Editor: http://localhost:5678
+
+x-n8n-env: &n8n-env
+  GENERIC_TIMEZONE: UTC
+  TZ: UTC
+  N8N_DIAGNOSTICS_ENABLED: "false"
+  N8N_PERSONALIZATION_ENABLED: "false"
+  # Code nodes read secrets from the environment and sign with node:crypto.
+  N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+  NODE_FUNCTION_ALLOW_BUILTIN: crypto
+  CODE_ENABLE_STDOUT: "true"
+  # Data minimisation: keep failed executions for a week, then prune.
+  EXECUTIONS_DATA_PRUNE: "true"
+  EXECUTIONS_DATA_MAX_AGE: "168"
+  EXECUTIONS_DATA_SAVE_ON_SUCCESS: none
+  WEBHOOK_URL: http://localhost:5678/
+
+services:
+  n8n-import:
+    image: docker.n8n.io/n8nio/n8n:2.50.6
+    env_file: ./n8n/.env
+    environment: *n8n-env
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        n8n import:workflow --separate --input=/workflows &&
+        n8n publish:workflow --id=LLerrorHandler01 &&
+        n8n publish:workflow --id=LLnotifyRequest1 &&
+        n8n publish:workflow --id=LLoverdueRemind1
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./n8n/workflows:/workflows:ro
+    restart: "no"
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:2.50.6
+    env_file: ./n8n/.env
+    environment: *n8n-env
+    depends_on:
+      n8n-import:
+        condition: service_completed_successfully
+    # Bound to localhost only. Expose through a tunnel or reverse proxy with TLS, never directly.
+    ports:
+      - "127.0.0.1:5678:5678"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n_data:/home/node/.n8n
+    restart: unless-stopped
+
+volumes:
+  n8n_data:

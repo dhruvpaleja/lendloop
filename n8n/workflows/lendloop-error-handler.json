@@ -1,0 +1,106 @@
+{
+  "id": "LLerrorHandler01",
+  "name": "LendLoop · Error handler",
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "id": "3c000000-0000-4000-8000-000000000019",
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "3c000000-0000-4000-8000-000000000020",
+      "name": "Summarise error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\n// n8n -> Convex: HMAC-SHA256 over \"<timestamp>.<raw body>\", secret from the environment.\nfunction signBody(body) {\n  const secret = $env.N8N_TO_LENDLOOP_SECRET;\n  if (!secret) throw new Error('N8N_TO_LENDLOOP_SECRET is not set');\n  const raw = JSON.stringify(body);\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = 'sha256=' + crypto.createHmac('sha256', secret).update(timestamp + '.' + raw).digest('hex');\n  return { raw, timestamp, signature };\n}\n// Only the workflow, node and error message are reported: no payload data.\nconst e = $input.first().json;\nconst execution = e.execution || {};\nconst trigger = e.trigger || {};\nconst workflow = (e.workflow && e.workflow.name) || 'unknown workflow';\nconst node = execution.lastNodeExecuted || (trigger.error && trigger.error.node && trigger.error.node.name) || 'unknown node';\nconst message = String((execution.error && execution.error.message) || (trigger.error && trigger.error.message) || 'unknown error').slice(0, 200);\nconst detail = workflow + ' failed at \"' + node + '\": ' + message;\nconsole.error('[lendloop] ' + detail);\nconst key = 'workflow_error:' + (execution.id || (workflow + ':' + new Date().toISOString().slice(0, 16)));\nreturn [{ json: signBody({ idempotencyKey: key, kind: 'workflow_error', detail, occurredAt: new Date().toISOString() }) }];"
+      }
+    },
+    {
+      "id": "3c000000-0000-4000-8000-000000000021",
+      "name": "Report to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/n8n/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.raw }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Summarise error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarise error": {
+      "main": [
+        [
+          {
+            "node": "Report to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false
+  },
+  "meta": {
+    "description": "Error workflow for the other two. Logs the failure and records a workflow_error event in Convex so admins see it on the Automation errors tab."
+  },
+  "tags": []
+}

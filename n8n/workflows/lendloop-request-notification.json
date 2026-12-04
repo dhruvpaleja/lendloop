@@ -1,0 +1,290 @@
+{
+  "id": "LLnotifyRequest1",
+  "name": "LendLoop · Request notification",
+  "active": false,
+  "isArchived": false,
+  "nodes": [
+    {
+      "id": "1a000000-0000-4000-8000-000000000001",
+      "name": "Loan event webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "6c1f0c39-2f5c-4a2f-9a51-1e5d0b7a1101",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-loan-event",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000002",
+      "name": "Verify signature",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const crypto = require('crypto');\n// Convex -> n8n: check HMAC-SHA256 over \"<timestamp>.<raw body>\" before trusting anything.\nconst item = $input.first();\nconst headers = item.json.headers || {};\nlet raw;\nif (item.binary && item.binary.data) {\n  raw = (await this.helpers.getBinaryDataBuffer(0, 'data')).toString('utf8');\n} else {\n  raw = JSON.stringify(item.json.body);\n}\n\nconst secret = $env.LENDLOOP_TO_N8N_SECRET;\nconst timestamp = headers['x-lendloop-timestamp'] || '';\nconst signature = String(headers['x-lendloop-signature'] || '');\nlet reason = '';\nif (!secret) reason = 'LENDLOOP_TO_N8N_SECRET is not set';\nelse if (!/^\\d{9,12}$/.test(timestamp)) reason = 'bad timestamp';\nelse if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) reason = 'timestamp outside tolerance';\nelse {\n  const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(timestamp + '.' + raw).digest('hex');\n  const a = Buffer.from(expected);\n  const b = Buffer.from(signature);\n  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) reason = 'signature mismatch';\n}\nif (reason) return [{ json: { valid: false, reason } }];\n\n// Keep only the fields the message needs; everything else is dropped here.\nconst p = JSON.parse(raw);\nreturn [{\n  json: {\n    valid: true,\n    eventId: p.eventId,\n    event: p.event,\n    loanId: p.loanId,\n    toolName: p.toolName,\n    startDate: p.startDate,\n    endDate: p.endDate,\n    recipientFirstName: p.recipient && p.recipient.firstName,\n    recipientEmail: p.recipient && p.recipient.email,\n    counterpartFirstName: p.counterpartFirstName,\n  },\n}];"
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000003",
+      "name": "Signature valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "b6a7a0e2-6d5f-4d61-9a3c-7d1f6f0e2a01",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000004",
+      "name": "Reject (401)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        140
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"error\":\"unauthorized\"}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000005",
+      "name": "Accept (202)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        -140
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"accepted\":true}",
+        "options": {
+          "responseCode": 202
+        }
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000006",
+      "name": "Skip repeated events",
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        880,
+        -140
+      ],
+      "parameters": {
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "logic": "removeItemsWithAlreadySeenKeyValues",
+        "dedupeValue": "={{ $json.eventId }}",
+        "options": {
+          "scope": "workflow"
+        }
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000007",
+      "name": "Send notification (mock)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Logs never carry a full address.\nfunction mask(email) {\n  if (!email) return '(no email on file)';\n  const [user, domain] = email.split('@');\n  return user.slice(0, 1) + '***@' + domain;\n}\n// Mock delivery: writes the message to the n8n log. Swap this node for an\n// email/SMS/WhatsApp node in production; the input already has what it needs.\nconst SUBJECT = {\n  'loan.requested': (j) => j.counterpartFirstName + ' asked to borrow your ' + j.toolName,\n  'loan.approved': (j) => j.counterpartFirstName + ' approved your request for the ' + j.toolName,\n  'loan.declined': (j) => 'Your request for the ' + j.toolName + ' was declined',\n  'loan.cancelled': (j) => j.counterpartFirstName + ' withdrew their request for your ' + j.toolName,\n  'loan.returned': (j) => 'The ' + j.toolName + ' loan is closed. Thanks for returning it',\n};\nconst j = $json;\nconst subject = (SUBJECT[j.event] || (() => 'LendLoop update'))(j);\nconsole.log('[lendloop] notify ' + mask(j.recipientEmail) + ': Hi ' + j.recipientFirstName + ', ' + subject + ' (' + j.startDate + ' to ' + j.endDate + ')');\nreturn { json: { eventId: j.eventId, loanId: j.loanId, event: j.event, channel: 'log' } };"
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000008",
+      "name": "Sign write-back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        -140
+      ],
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const crypto = require('crypto');\n// n8n -> Convex: HMAC-SHA256 over \"<timestamp>.<raw body>\", secret from the environment.\nfunction signBody(body) {\n  const secret = $env.N8N_TO_LENDLOOP_SECRET;\n  if (!secret) throw new Error('N8N_TO_LENDLOOP_SECRET is not set');\n  const raw = JSON.stringify(body);\n  const timestamp = String(Math.floor(Date.now() / 1000));\n  const signature = 'sha256=' + crypto.createHmac('sha256', secret).update(timestamp + '.' + raw).digest('hex');\n  return { raw, timestamp, signature };\n}\nreturn { json: signBody({\n  idempotencyKey: 'notification_sent:' + $json.eventId,\n  kind: 'notification_sent',\n  loanId: $json.loanId,\n  detail: $json.event + ' via ' + $json.channel,\n  occurredAt: new Date().toISOString(),\n}) };"
+      }
+    },
+    {
+      "id": "1a000000-0000-4000-8000-000000000009",
+      "name": "Write status to Convex",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        -140
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.LENDLOOP_CONVEX_SITE_URL }}/n8n/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-lendloop-timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "x-lendloop-signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.raw }}",
+        "options": {
+          "timeout": 10000
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Loan event webhook": {
+      "main": [
+        [
+          {
+            "node": "Verify signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify signature": {
+      "main": [
+        [
+          {
+            "node": "Signature valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature valid?": {
+      "main": [
+        [
+          {
+            "node": "Accept (202)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject (401)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Accept (202)": {
+      "main": [
+        [
+          {
+            "node": "Skip repeated events",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip repeated events": {
+      "main": [
+        [
+          {
+            "node": "Send notification (mock)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send notification (mock)": {
+      "main": [
+        [
+          {
+            "node": "Sign write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign write-back": {
+      "main": [
+        [
+          {
+            "node": "Write status to Convex",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": false,
+    "saveExecutionProgress": false,
+    "errorWorkflow": "LLerrorHandler01"
+  },
+  "meta": {
+    "description": "Convex calls this webhook when a loan request is created or changes status. Verifies the HMAC, answers 202, drops repeats, sends a (mock) notification and writes notification_sent back to Convex."
+  },
+  "tags": []
+}
